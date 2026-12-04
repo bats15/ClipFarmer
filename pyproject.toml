@@ -1,6 +1,6 @@
 [build-system]
-requires = ["setuptools>=68", "wheel"]
-build-backend = "setuptools.build_meta"
+requires = ["hatchling"]
+build-backend = "hatchling.build"
 
 [project]
 name = "clipfarmer"
@@ -8,26 +8,31 @@ version = "0.1.0"
 description = "AI-assisted short-form video clip farming from the terminal"
 readme = "README.md"
 requires-python = ">=3.10"
+license = "MIT"
+authors = [{ name = "Your Name", email = "you@example.com" }]
 dependencies = [
     "numpy>=1.26",
     "opencv-python-headless>=4.9",
     "mediapipe>=0.10.14",
+    "keyring>=25.2",
 ]
 
 [project.optional-dependencies]
 openai = ["openai>=1.40"]
 anthropic = ["anthropic>=0.34"]
+groq = ["groq>=0.11"]
+gemini = ["google-genai>=1.55"]
 local-transcription = ["faster-whisper>=1.0"]
 all = [
     "openai>=1.40",
     "anthropic>=0.34",
+    "groq>=0.11",
+    "google-genai>=1.55",
     "faster-whisper>=1.0",
 ]
-dev = ["build>=1.2"]
+
+[project.urls]
+Homepage = "https://github.com/bats15/ClipFarmer"
 
 [project.scripts]
 clipfarmer = "clipfarmer.cli:main"
-
-[tool.setuptools.packages.find]
-where = ["."]
-include = ["clipfarmer*"]
