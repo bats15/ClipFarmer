@@ -1,7 +1,7 @@
 # ClipFarmer
 
 [![PyPI version](https://img.shields.io/pypi/v/clipfarmer)](https://pypi.org/project/clipfarmer/)
-[![Python versions](https://img.shields.io/pypi/pyversions/clipfarmer)](https://pypi.org/project/clipfarmer/)
+[![Python >=3.10](https://img.shields.io/badge/Python-3.10%2B-blue)](https://pypi.org/project/clipfarmer/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 ClipFarmer is a command-line tool that turns a long video into several short,
