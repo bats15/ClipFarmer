@@ -1,0 +1,94 @@
+import json
+import subprocess
+import tempfile
+from pathlib import Path
+
+from .analyze import select_clips
+from .errors import ClipFarmerError
+from .models import ClipSuggestion
+from .render import render_clip, save_clip_plan
+from .transcribe import save_transcript, transcribe_local, transcribe_openai
+
+
+def video_duration(path: Path) -> float:
+    try:
+        result = subprocess.run(
+            [
+                "ffprobe", "-v", "error", "-show_entries", "format=duration",
+                "-of", "default=noprint_wrappers=1:nokey=1", str(path),
+            ],
+            check=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        return float(result.stdout.strip())
+    except FileNotFoundError as exc:
+        raise ClipFarmerError("FFprobe is required. Install FFmpeg and ensure ffprobe is on PATH.") from exc
+    except (subprocess.CalledProcessError, ValueError) as exc:
+        raise ClipFarmerError(f"Could not read the video duration: {path}") from exc
+
+
+def farm_video(
+    video_path: Path,
+    output_dir: Path,
+    *,
+    provider: str,
+    model: str | None,
+    transcription: str,
+    count: int,
+    min_seconds: int,
+    max_seconds: int,
+) -> list[Path]:
+    if not video_path.is_file():
+        raise ClipFarmerError(f"Input video does not exist: {video_path}")
+    if min_seconds < 1 or max_seconds < min_seconds:
+        raise ClipFarmerError("--min-seconds must be positive and no greater than --max-seconds.")
+    if count < 1:
+        raise ClipFarmerError("--clips must be at least 1.")
+
+    duration = video_duration(video_path)
+    if duration < min_seconds:
+        raise ClipFarmerError(
+            f"Video is {duration:.1f}s, shorter than --min-seconds ({min_seconds})."
+        )
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    with tempfile.TemporaryDirectory(prefix="clipfarmer-") as temp_name:
+        temp_dir = Path(temp_name)
+        if transcription == "openai":
+            segments = transcribe_openai(video_path, temp_dir)
+        elif transcription == "local":
+            segments = transcribe_local(video_path)
+        else:
+            raise ClipFarmerError(f"Unsupported transcription method: {transcription}")
+
+        transcript_path = output_dir / "transcript.json"
+        save_transcript(segments, transcript_path)
+        clips = select_clips(
+            segments,
+            duration,
+            count,
+            min_seconds,
+            max_seconds,
+            provider,
+            model,
+        )
+        plan_path = output_dir / "clip-plan.json"
+        save_clip_plan(clips, plan_path)
+
+        outputs = []
+        for index, clip in enumerate(clips, start=1):
+            output_path = output_dir / f"clip-{index:02d}.mp4"
+            print(f"Rendering {index}/{len(clips)}: {clip.title}")
+            render_clip(video_path, output_path, clip, index)
+            outputs.append(output_path)
+
+    print(f"Saved transcript: {transcript_path}")
+    print(f"Saved clip plan:  {plan_path}")
+    return outputs
+
+
+def write_summary(paths: list[Path], output_dir: Path) -> None:
+    summary = {"clips": [str(path) for path in paths]}
+    (output_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
