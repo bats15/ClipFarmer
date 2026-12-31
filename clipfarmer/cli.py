@@ -76,6 +76,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     config_commands.add_parser("device", help="Change preferred hardware.")
     farm = commands.add_parser("farm", help="Transcribe, find strong moments, and render clips.")
+    farm.add_argument("--gemini-workers", type=int, choices=(1, 2), default=2,
+                      help="Concurrent Gemini audio requests (default 2).")
+    farm.add_argument("--layout", choices=("auto", "face", "fit"), default="auto",
+                      help="Detect text panels, track faces only, or fit the full frame.")
     farm.add_argument("--face-interval", type=int, default=5, help="Detect faces every N frames (default 5).")
     farm.add_argument("--refresh-transcript", action="store_true", help="Replace the cached transcript.")
     farm.add_argument("--device", choices=DEVICES, help="Override hardware for this run.")
@@ -188,6 +192,8 @@ def main() -> None:
                 progress=status.update,
                 device=args.device or get_device(),
                 face_interval=args.face_interval,
+                layout=args.layout,
+                gemini_workers=args.gemini_workers,
                 refresh_transcript=args.refresh_transcript,
                 transcription_model=transcription_model,
             )

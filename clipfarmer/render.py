@@ -16,6 +16,7 @@ os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "3")
 
 import mediapipe as mp
 
+from .layout import DocumentTracker, compose
 from .hardware import CPU, Encoder
 from .errors import ClipFarmerError
 from .models import ClipSuggestion
@@ -37,6 +38,7 @@ def render_clip(
     progress: Callable[[str], None] | None = None,
     encoder: Encoder = CPU,
     face_interval: int = 5,
+    layout: str = "auto",
 ) -> None:
     if face_interval < 1:
         raise ClipFarmerError("--face-interval must be positive.")
@@ -57,7 +59,10 @@ def render_clip(
     crop_width, crop_height = _crop_size(width, height)
     detector = None
     try:
-        detector = _create_face_detector(progress)
+        if layout != "fit":
+            detector = _create_face_detector(progress)
+        tracker = DocumentTracker()
+        scan_interval = max(1, round(fps / 2))
         if progress:
             progress(f"Tracking and encoding clip {index} with {encoder.name}...")
         with TemporaryDirectory(dir=output_path.parent, prefix=".clipfarmer-") as work:
@@ -79,6 +84,11 @@ def render_clip(
                     ok, frame = capture.read()
                     if not ok:
                         raise ClipFarmerError(f"Unexpected end of video in clip {index}.")
+                    if layout == "auto" and offset % scan_interval == 0:
+                        tracker.update(frame)
+                    if layout == "fit" or tracker.box is not None:
+                        pipe.write(compose(frame, tracker.box, crop_width, crop_height).tobytes())
+                        continue
                     if offset % face_interval == 0:
                         rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
                         image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
@@ -194,6 +204,7 @@ def save_clip_plan(clips: list[ClipSuggestion], path: Path) -> None:
                     "title": clip.title,
                     "hook": clip.hook,
                     "reason": clip.reason,
+                    "description": clip.description,
                 }
                 for clip in clips
             ],

@@ -42,7 +42,7 @@ time.
 
 ## 2. Install ClipFarmer
 
-### Install v2.3 from source
+### Install v2.4 from source
 
 From the source directory, activate a virtual environment and run
 the following commands. This example uses OpenAI for analysis.
@@ -235,7 +235,18 @@ clipfarmer farm "my long video.mp4"
 By default, ClipFarmer creates three clips between 20 and 60 seconds and saves
 them beside the source video in a `<video-name>_clips` folder.
 
-### Performance controls in v2.3
+### Framing and transcription
+
+- `--layout auto` checks landscape footage twice a second for aligned text rows.
+  It places a full shot above an enlarged text region and otherwise follows faces.
+  Detection runs locally. It can miss small text or mistake patterns for documents.
+- `--layout face` keeps the portrait face crop throughout.
+- `--layout fit` keeps the entire frame visible with padding. Use it for slides
+  or screen recordings where every corner matters.
+- Gemini processes up to two ten-minute chunks concurrently and merges them in
+  source order. Use `--gemini-workers 1` if your account hits rate limits.
+
+### Performance controls
 
 ```bash
 clipfarmer farm video.mp4 --device auto
@@ -285,11 +296,16 @@ independent. Options and defaults are listed with:
 clipfarmer farm --help
 ```
 
-ClipFarmer validates AI-suggested timestamps. If a suggestion is invalid, it
-requests one correction; a suggestion just under the minimum may be extended
-with a small amount of surrounding context. If the retry still contains a very
-short selection, ClipFarmer looks for surrounding transcript segments within the
-requested duration, avoiding other clips and gaps longer than three seconds.
+ClipFarmer checks transcript boundaries for punctuation, pauses and sentence
+continuations. It shortlists up to 40 passages (more if explicitly requesting
+over 40 clips), then sends each ID alongside its actual text for ranking.
+Missing or unusable rankings fall back to local scoring.
+
+Analysis uses one ranking request plus one separate title and description request
+per final clip (four requests by default). These calls can add cost and latency
+even when transcription is cached. Each metadata request sees only its clip.
+Unsupported metadata falls back to transcript excerpts. Check the results before
+publishing, especially if the source transcript has punctuation errors.
 
 ## Change settings later
 

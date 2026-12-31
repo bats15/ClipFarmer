@@ -15,4 +15,5 @@ class ClipSuggestion:
     title: str
     hook: str
     reason: str
+    description: str = ""
 

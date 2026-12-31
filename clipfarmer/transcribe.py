@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 import json
 import math
 import re
@@ -109,6 +110,7 @@ def transcribe_gemini(
     video_path: Path,
     work_dir: Path,
     model: str | None = None,
+    *, workers: int = 2,
 ) -> list[TranscriptSegment]:
     try:
         from google import genai
@@ -125,10 +127,20 @@ def transcribe_gemini(
         )
     model = model or DEFAULT_TRANSCRIPTION_MODELS["gemini"]
 
-    client = genai.Client(api_key=api_key, http_options={"api_version": "v1beta"})
-    segments: list[TranscriptSegment] = []
     chunks = _extract_audio_chunks(video_path, work_dir)
-    for index, chunk_path in enumerate(chunks):
+
+    def process(item):
+        index, chunk_path = item
+        client = genai.Client(api_key=api_key, http_options={"api_version": "v1beta"})
+        try:
+            return transcribe_chunk(client, index, chunk_path)
+        except Exception as exc:
+            raise ClipFarmerError(f"Gemini chunk {index + 1} failed: {exc}") from exc
+        finally:
+            if hasattr(client, "close"):
+                client.close()
+
+    def transcribe_chunk(client, index, chunk_path):
         audio_file = client.files.upload(file=str(chunk_path))
         try:
             response = client.interactions.create(
@@ -157,7 +169,11 @@ def transcribe_gemini(
                 "Gemini transcription returned no word timestamps. "
                 "The clip-selection step needs timestamped segments."
             )
-        segments.extend(chunk_segments)
+        return chunk_segments
+
+    # map preserves input order even when a later chunk finishes first.
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        segments = [s for group in pool.map(process, enumerate(chunks)) for s in group]
 
     if not segments:
         raise ClipFarmerError("Gemini transcription returned no usable speech segments.")

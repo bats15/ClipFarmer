@@ -54,6 +54,8 @@ def farm_video(
     transcription_model: str | None = None,
     device: str = "auto",
     face_interval: int = 5,
+    layout: str = "auto",
+    gemini_workers: int = 2,
     refresh_transcript: bool = False,
 ) -> list[Path]:
     if face_interval < 1:
@@ -101,7 +103,10 @@ def farm_video(
                 "gemini": transcribe_gemini,
             }
             with tempfile.TemporaryDirectory(prefix="clipfarmer-") as temp:
-                segments = transcribers[transcription](video_path, Path(temp), model=effective_model)
+                options = {"workers": gemini_workers} if transcription == "gemini" else {}
+                segments = transcribers[transcription](
+                    video_path, Path(temp), model=effective_model, **options
+                )
         store_cached(output_dir, key, segments)
 
     if progress is not None:
@@ -125,7 +130,7 @@ def farm_video(
         if progress is not None:
             progress(f"Making clip {index} of {len(clips)}: {clip.title}")
         render_clip(video_path, output_path, clip, index, progress=progress, encoder=encoder,
-                    face_interval=face_interval)
+                    face_interval=face_interval, layout=layout)
         outputs.append(output_path)
 
     return outputs

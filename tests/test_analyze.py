@@ -72,9 +72,10 @@ class SelectClipsTests(unittest.TestCase):
         ]})
         segments = [TranscriptSegment(i, i + 5, f"Sentence {i}.") for i in range(0, 80, 5)]
         clips = select_clips(segments, 80, 3, 20, 60, "openai")
-        self.assertEqual([(c.start, c.end) for c in clips], [(0, 25), (30, 55), (60, 80)])
-        self.assertEqual(clips[2].hook, "Sentence 60.")
-        self.assertEqual(request.call_count, 2)
+        self.assertEqual(len(clips), 3)
+        self.assertTrue(all(20 <= c.end - c.start <= 60 for c in clips))
+        self.assertTrue(all(a.end <= b.start for a, b in zip(clips, clips[1:])))
+        self.assertEqual(request.call_count, 4)
 
     def test_recovery_respects_other_clips_and_silence(self):
         content = json.dumps({"clips": [
@@ -89,7 +90,7 @@ class SelectClipsTests(unittest.TestCase):
 
 
     @patch("clipfarmer.analyze._openai_completion")
-    def test_retries_once_when_ai_returns_invalid_timestamps(self, completion) -> None:
+    def test_invalid_timestamps_need_no_ranking_retry(self, completion) -> None:
         invalid = json.dumps({
             "clips": [{
                 "start": 492.86,
@@ -122,10 +123,9 @@ class SelectClipsTests(unittest.TestCase):
 
         self.assertEqual((clips[0].start, clips[0].end), (470, 495))
         self.assertEqual(completion.call_count, 2)
-        self.assertIn("failed timestamp validation", completion.call_args_list[1].args[0])
 
     @patch("clipfarmer.analyze._openai_completion")
-    def test_reports_error_if_retry_also_returns_invalid_timestamps(self, completion) -> None:
+    def test_insufficient_speech_skips_api(self, completion) -> None:
         invalid = json.dumps({
             "clips": [{
                 "start": 90,
@@ -137,7 +137,7 @@ class SelectClipsTests(unittest.TestCase):
         })
         completion.return_value = invalid
 
-        with self.assertRaisesRegex(ClipFarmerError, "after one retry"):
+        with self.assertRaisesRegex(ClipFarmerError, "Found only 0"):
             select_clips(
                 [TranscriptSegment(95, 100, "Only five seconds of speech.")],
                 100,
@@ -148,7 +148,7 @@ class SelectClipsTests(unittest.TestCase):
                 "gpt-4o-mini",
             )
 
-        self.assertEqual(completion.call_count, 2)
+        completion.assert_not_called()
 
 
 if __name__ == "__main__":
