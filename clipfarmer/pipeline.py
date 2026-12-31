@@ -7,10 +7,11 @@ from typing import Callable
 from .analyze import select_clips
 from .errors import ClipFarmerError
 from .models import ClipSuggestion
-from .hardware import select_encoder
+from .hardware import select_encoder, speech_device
+from .credentials import DEFAULT_TRANSCRIPTION_MODELS
+from .cache import fingerprint, load_cached, store_cached
 from .render import render_clip, save_clip_plan
 from .transcribe import (
-    save_transcript,
     transcribe_gemini,
     transcribe_groq,
     transcribe_local,
@@ -51,8 +52,12 @@ def farm_video(
     max_seconds: int,
     progress: Callable[[str], None] | None = None,
     transcription_model: str | None = None,
-    device: str = "cpu",
+    device: str = "auto",
+    face_interval: int = 5,
+    refresh_transcript: bool = False,
 ) -> list[Path]:
+    if face_interval < 1:
+        raise ClipFarmerError("--face-interval must be positive.")
     if min_seconds < MIN_CLIP_SECONDS:
         raise ClipFarmerError(f"--min-seconds cannot be less than {MIN_CLIP_SECONDS}.")
     if max_seconds < min_seconds:
@@ -71,57 +76,57 @@ def farm_video(
         )
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    with tempfile.TemporaryDirectory(prefix="clipfarmer-") as temp_name:
-        temp_dir = Path(temp_name)
-        if transcription in ("openai", "groq", "gemini"):
-            if progress is not None:
-                labels = {
-                    "openai": "OpenAI Whisper",
-                    "groq": "Groq Whisper",
-                    "gemini": "Gemini Transcribe",
-                }
-                progress(f"Transcribing audio with {labels[transcription]}...")
+    if transcription not in DEFAULT_TRANSCRIPTION_MODELS:
+        raise ClipFarmerError(f"Unsupported transcription method: {transcription}")
+    backend = speech_device(device) if transcription == "local" else ""
+    effective_model = transcription_model or DEFAULT_TRANSCRIPTION_MODELS[transcription]
+    if progress:
+        progress("Checking transcript cache...")
+    key = fingerprint(video_path, transcription, effective_model, backend)
+    segments = None if refresh_transcript else load_cached(output_dir, key)
+    if segments is not None:
+        if progress:
+            progress("Reusing cached transcript...")
+    else:
+        if transcription == "local":
+            if progress:
+                progress(f"Transcribing locally with {backend.upper()}...")
+            segments = transcribe_local(video_path, backend)
+        else:
+            if progress:
+                progress(f"Transcribing audio with {transcription}...")
             transcribers = {
                 "openai": transcribe_openai,
                 "groq": transcribe_groq,
                 "gemini": transcribe_gemini,
             }
-            segments = transcribers[transcription](
-                video_path,
-                temp_dir,
-                model=transcription_model or None,
-            )
-        elif transcription == "local":
-            if progress is not None:
-                progress("Transcribing audio locally...")
-            segments = transcribe_local(video_path, device)
-        else:
-            raise ClipFarmerError(f"Unsupported transcription method: {transcription}")
+            with tempfile.TemporaryDirectory(prefix="clipfarmer-") as temp:
+                segments = transcribers[transcription](video_path, Path(temp), model=effective_model)
+        store_cached(output_dir, key, segments)
 
-        transcript_path = output_dir / "transcript.json"
-        save_transcript(segments, transcript_path)
+    if progress is not None:
+        progress("Analyzing the transcript and selecting clip moments...")
+    clips = select_clips(
+        segments,
+        duration,
+        count,
+        min_seconds,
+        max_seconds,
+        provider,
+        model,
+    )
+    plan_path = output_dir / "clip-plan.json"
+    save_clip_plan(clips, plan_path)
+
+    outputs = []
+    encoder = select_encoder(device)
+    for index, clip in enumerate(clips, start=1):
+        output_path = output_dir / f"clip-{index:02d}.mp4"
         if progress is not None:
-            progress("Analyzing the transcript and selecting clip moments...")
-        clips = select_clips(
-            segments,
-            duration,
-            count,
-            min_seconds,
-            max_seconds,
-            provider,
-            model,
-        )
-        plan_path = output_dir / "clip-plan.json"
-        save_clip_plan(clips, plan_path)
-
-        outputs = []
-        encoder = select_encoder(device)
-        for index, clip in enumerate(clips, start=1):
-            output_path = output_dir / f"clip-{index:02d}.mp4"
-            if progress is not None:
-                progress(f"Making clip {index} of {len(clips)}: {clip.title}")
-            render_clip(video_path, output_path, clip, index, progress=progress, encoder=encoder)
-            outputs.append(output_path)
+            progress(f"Making clip {index} of {len(clips)}: {clip.title}")
+        render_clip(video_path, output_path, clip, index, progress=progress, encoder=encoder,
+                    face_interval=face_interval)
+        outputs.append(output_path)
 
     return outputs
 

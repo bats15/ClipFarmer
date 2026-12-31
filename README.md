@@ -42,9 +42,9 @@ time.
 
 ## 2. Install ClipFarmer
 
-### Try the experimental GPU build
+### Install v2.3 from source
 
-From the patched source directory, activate a virtual environment and run
+From the source directory, activate a virtual environment and run
 the following commands. This example uses OpenAI for analysis.
 
 ```bash
@@ -145,7 +145,7 @@ Setup configures:
 1. Your analysis API key and model (OpenAI by default; select Anthropic with
    `--provider anthropic`).
 2. Your transcription provider and, if needed, its separate API key and model.
-3. Preferred hardware (CPU by default, NVIDIA or AMD).
+3. Preferred hardware (Auto by default, CPU, NVIDIA or AMD).
 
 API keys are entered without being echoed and saved to the system credential
 store. You can also configure providers explicitly. For example, use OpenAI for
@@ -170,6 +170,10 @@ videos.
 
 ### GPU acceleration (experimental)
 
+Auto selects the first usable backend in order of NVIDIA, AMD and CPU.
+Encoding and local speech are checked separately. Existing saved preferences
+are retained. Run `clipfarmer config device` and choose Auto to opt in.
+
 Choose interactively or use `clipfarmer setup --device nvidia` or
 `clipfarmer setup --device amd`. Existing users can run `clipfarmer config device`
 without re-entering keys. Check the saved preference with `clipfarmer config info`.
@@ -184,9 +188,9 @@ Override it once with `clipfarmer farm video.mp4 --device cpu`.
 **For video encoding**, install a driver and FFmpeg build that support the
 encoder above. AMD encoding works without ROCm. Setup and each job probe the
 selected GPU with one frame. If the probe fails, ClipFarmer warns you and uses
-CPU encoding. Face tracking, cropping and intermediate video writing stay on CPU.
+CPU encoding. Face tracking and cropping stay on CPU. FFmpeg receives raw crops directly.
 
-**For local speech recognition**, run one command from the patched source
+**For local speech recognition**, run one command from the source
 directory. For AMD, install ROCm-enabled PyTorch in the same environment first.
 
 ```bash
@@ -230,6 +234,26 @@ clipfarmer farm "my long video.mp4"
 
 By default, ClipFarmer creates three clips between 20 and 60 seconds and saves
 them beside the source video in a `<video-name>_clips` folder.
+
+### Performance controls in v2.3
+
+```bash
+clipfarmer farm video.mp4 --device auto
+clipfarmer farm video.mp4 --face-interval 1
+clipfarmer farm video.mp4 --refresh-transcript
+```
+
+The renderer checks for faces every five frames and smooths the crop position
+on every frame. Use `--face-interval 1` for rapid movement or frequent cuts.
+Frames go straight to FFmpeg, avoiding an intermediate video encode. Each
+finished clip replaces its destination only after encoding succeeds.
+
+Reusing the same output directory skips transcription when the video contents,
+transcription provider, model and selected local backend match. Changing the
+clip count or analysis model still reuses the transcript. Analysis runs again
+and can incur API charges. Use `--refresh-transcript` to force transcription.
+Each directory holds one cached transcript. Removing or editing the transcript
+or deleting its metadata causes a fresh transcription.
 
 ### Useful options
 
@@ -280,7 +304,7 @@ The menu provides:
 - **Model** — change the OpenAI or Anthropic analysis model.
 - **Provider** — change the analysis provider.
 - **Transcription** — change the transcription provider, model, or API key.
-- **Device** — choose CPU, NVIDIA or AMD without re-entering API keys.
+- **Device** — choose Auto, CPU, NVIDIA or AMD without re-entering API keys.
 
 You can open a specific option directly, for example:
 
@@ -296,6 +320,7 @@ By default, files are saved in `<video-name>_clips/` next to the input video:
 
 - `clip-01.mp4`, `clip-02.mp4`, … — portrait clips with audio.
 - `transcript.json` — timestamped transcript.
+- `.transcript-cache.json` — video and transcript checksums and transcription settings.
 - `clip-plan.json` — selected timestamps, titles, and explanations.
 - `summary.json` — paths to the rendered clips.
 

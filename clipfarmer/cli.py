@@ -76,6 +76,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     config_commands.add_parser("device", help="Change preferred hardware.")
     farm = commands.add_parser("farm", help="Transcribe, find strong moments, and render clips.")
+    farm.add_argument("--face-interval", type=int, default=5, help="Detect faces every N frames (default 5).")
+    farm.add_argument("--refresh-transcript", action="store_true", help="Replace the cached transcript.")
     farm.add_argument("--device", choices=DEVICES, help="Override hardware for this run.")
     farm.add_argument("video", type=Path, help="Path to a local video file.")
     farm.add_argument("-o", "--output", type=Path, help="Output folder (default: <video>_clips).")
@@ -162,12 +164,6 @@ def main() -> None:
         transcription_model = args.transcription_model
         if transcription == "local" and transcription_model:
             raise ClipFarmerError("Local transcription does not support --transcription-model.")
-        if transcription != "local" and not get_transcription_api_key(transcription):
-            provider_name = TRANSCRIPTION_PROVIDER_LABELS[transcription]
-            raise ClipFarmerError(
-                f"{provider_name} transcription needs an API key. Run `clipfarmer setup "
-                f"--transcription-provider {transcription}` or `clipfarmer config transcription`."
-            )
         if transcription != "local" and transcription_model is None:
             transcription_model = get_transcription_model(transcription)
 
@@ -191,6 +187,8 @@ def main() -> None:
                 max_seconds=args.max_seconds,
                 progress=status.update,
                 device=args.device or get_device(),
+                face_interval=args.face_interval,
+                refresh_transcript=args.refresh_transcript,
                 transcription_model=transcription_model,
             )
             status.update("Saving clip results...")
@@ -227,7 +225,7 @@ def _configure_device(device: str | None = None) -> None:
     if device is None:
         default = DEVICES.index(get_device()) + 1
         print("Hardware for H.264 encoding and local Whisper")
-        print("1. CPU\n2. NVIDIA (NVENC / CUDA)\n3. AMD (VAAPI or AMF / ROCm)")
+        print("1. CPU\n2. NVIDIA (NVENC / CUDA)\n3. AMD (VAAPI or AMF / ROCm)\n4. Auto (NVIDIA, AMD, then CPU)")
         try:
             choice = _read_choice(f"Select device [{default}]: ", 1, len(DEVICES), default)
         except EOFError:

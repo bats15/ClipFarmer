@@ -274,19 +274,19 @@ def _load_keyring() -> tuple[ModuleType, type[Exception]]:
     return keyring, KeyringError
 
 
-DEVICES = ("cpu", "nvidia", "amd")
+DEVICES = ("cpu", "nvidia", "amd", "auto")
 
 
 def get_device() -> str:
     try:
         keyring, error = _load_keyring()
     except ClipFarmerError:
-        return "cpu"  # Allow environment-only API credentials without a keychain.
+        return "auto"  # Allow environment-only API credentials without a keychain.
     try:
         device = keyring.get_password(SERVICE_NAME, "device")
     except error as exc:
         raise ClipFarmerError("Could not read the saved device.") from exc
-    return device if device in DEVICES else "cpu"
+    return device if device in DEVICES else "auto"
 
 
 def set_device(device: str) -> None:

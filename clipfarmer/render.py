@@ -3,7 +3,8 @@ import os
 import shutil
 import subprocess
 from pathlib import Path
-from tempfile import NamedTemporaryFile
+from contextlib import contextmanager
+from tempfile import NamedTemporaryFile, TemporaryDirectory, TemporaryFile
 from typing import Callable
 from urllib.error import URLError
 from urllib.request import urlopen
@@ -35,7 +36,10 @@ def render_clip(
     index: int,
     progress: Callable[[str], None] | None = None,
     encoder: Encoder = CPU,
+    face_interval: int = 5,
 ) -> None:
+    if face_interval < 1:
+        raise ClipFarmerError("--face-interval must be positive.")
     capture = cv2.VideoCapture(str(video_path))
     if not capture.isOpened():
         raise ClipFarmerError(f"Could not open video for rendering: {video_path}")
@@ -50,83 +54,71 @@ def render_clip(
     frame_start = max(0, round(clip.start * fps))
     frame_end = max(frame_start + 1, round(clip.end * fps))
     capture.set(cv2.CAP_PROP_POS_FRAMES, frame_start)
-    temp_video = output_path.with_name(f".{output_path.stem}-silent.mp4")
-    writer = cv2.VideoWriter(
-        str(temp_video),
-        cv2.VideoWriter_fourcc(*"mp4v"),
-        fps,
-        (OUTPUT_WIDTH, OUTPUT_HEIGHT),
-    )
-    if not writer.isOpened():
-        capture.release()
-        raise ClipFarmerError(f"Could not create temporary video: {temp_video}")
-
+    crop_width, crop_height = _crop_size(width, height)
     detector = None
-    previous_x, previous_y = width // 2, height // 2
-    frame_index = frame_start
-    completed = False
     try:
         detector = _create_face_detector(progress)
-        if progress is not None:
-            progress(f"Tracking the subject in clip {index}...")
-        while frame_index < frame_end:
-            ok, frame = capture.read()
-            if not ok:
-                break
-            rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-            image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
-            timestamp_ms = round((frame_index - frame_start) * 1000 / fps)
-            results = detector.detect_for_video(image, timestamp_ms)
-            center_x, center_y = previous_x, previous_y
-            face_center = _largest_face_center(results.detections)
-            if face_center is not None:
-                center_x, center_y = face_center
-            center_x = round(SMOOTHING * previous_x + (1 - SMOOTHING) * center_x)
-            center_y = round(SMOOTHING * previous_y + (1 - SMOOTHING) * center_y)
-            previous_x, previous_y = center_x, center_y
-
-            crop_width, crop_height = _crop_size(width, height)
-            left = _clamp(center_x - crop_width // 2, 0, width - crop_width)
-            top = _clamp(center_y - crop_height // 2, 0, height - crop_height)
-            cropped = frame[top:top + crop_height, left:left + crop_width]
-            portrait = cv2.resize(cropped, (OUTPUT_WIDTH, OUTPUT_HEIGHT), interpolation=cv2.INTER_AREA)
-            writer.write(portrait)
-            frame_index += 1
-        completed = True
+        if progress:
+            progress(f"Tracking and encoding clip {index} with {encoder.name}...")
+        with TemporaryDirectory(dir=output_path.parent, prefix=".clipfarmer-") as work:
+            # Only replace a previous result after FFmpeg has finalized the MP4.
+            result = Path(work) / "result.mp4"
+            command = [
+                "ffmpeg", "-v", "error", "-nostdin", *encoder.inputs,
+                "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{crop_width}x{crop_height}",
+                "-framerate", str(fps), "-i", "pipe:0", "-ss", f"{clip.start:.6f}",
+                "-i", str(video_path), "-map", "0:v:0", "-map", "1:a:0?",
+                "-c:v", encoder.name, *encoder.video_options(OUTPUT_WIDTH, OUTPUT_HEIGHT),
+                "-c:a", "aac", "-t", f"{(frame_end - frame_start) / fps:.8f}",
+                "-movflags", "+faststart", str(result),
+            ]
+            with _encoder_pipe(command, index) as pipe:
+                x, y = width // 2, height // 2
+                target_x, target_y = x, y
+                for offset in range(frame_end - frame_start):
+                    ok, frame = capture.read()
+                    if not ok:
+                        raise ClipFarmerError(f"Unexpected end of video in clip {index}.")
+                    if offset % face_interval == 0:
+                        rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                        image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
+                        results = detector.detect_for_video(image, round(offset * 1000 / fps))
+                        target_x, target_y = _largest_face_center(results.detections) or (x, y)
+                    # Interpolate toward the last detection without buffering full frames.
+                    x += (target_x - x) * (1 - SMOOTHING)
+                    y += (target_y - y) * (1 - SMOOTHING)
+                    left = _clamp(round(x) - crop_width // 2, 0, width - crop_width)
+                    top = _clamp(round(y) - crop_height // 2, 0, height - crop_height)
+                    crop = frame[top:top + crop_height, left:left + crop_width]
+                    pipe.write(crop.tobytes())
+            result.replace(output_path)
     finally:
         capture.release()
-        writer.release()
         if detector is not None:
             detector.close()
-        if not completed:
-            temp_video.unlink(missing_ok=True)
 
-    if frame_index == frame_start:
-        temp_video.unlink(missing_ok=True)
-        raise ClipFarmerError(f"No video frames could be read for clip {index}.")
 
-    if progress is not None:
-        progress(f"Encoding clip {index} with {encoder.name}...")
-    try:
-        subprocess.run(
-            [
-                "ffmpeg", "-y", *encoder.inputs, "-i", str(temp_video), "-ss", f"{clip.start:.3f}",
-                "-i", str(video_path), "-t", f"{clip.end - clip.start:.3f}",
-                "-map", "0:v:0", "-map", "1:a:0?", "-c:v", encoder.name, *encoder.options,
-                "-c:a", "aac", "-shortest", "-movflags", "+faststart",
-                str(output_path),
-            ],
-            check=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-        )
-    except FileNotFoundError as exc:
-        raise ClipFarmerError("FFmpeg is required. Install FFmpeg and ensure ffmpeg is on PATH.") from exc
-    except subprocess.CalledProcessError as exc:
-        raise ClipFarmerError(f"FFmpeg failed while encoding to clip {index}: {exc.stderr.strip()}") from exc
-    finally:
-        temp_video.unlink(missing_ok=True)
+@contextmanager
+def _encoder_pipe(command: list[str], index: int):
+    # Spool errors separately so full stderr buffers cannot block stdin.
+    with TemporaryFile() as errors:
+        try:
+            process = subprocess.Popen(command, stdin=subprocess.PIPE, stderr=errors)
+        except FileNotFoundError as exc:
+            raise ClipFarmerError("FFmpeg is required on PATH.") from exc
+        with process:
+            try:
+                with process.stdin as pipe:
+                    yield pipe
+            except BrokenPipeError:
+                pass
+            except BaseException:
+                process.kill()
+                raise
+            if process.wait():
+                errors.seek(0)
+                detail = errors.read(4096).decode(errors="replace").strip()
+                raise ClipFarmerError(f"FFmpeg failed encoding clip {index}: {detail}")
 
 
 def _create_face_detector(progress: Callable[[str], None] | None = None):
