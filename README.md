@@ -287,8 +287,9 @@ clipfarmer farm --help
 
 ClipFarmer validates AI-suggested timestamps. If a suggestion is invalid, it
 requests one correction; a suggestion just under the minimum may be extended
-with a small amount of surrounding context. Much shorter suggestions are not
-padded.
+with a small amount of surrounding context. If the retry still contains a very
+short selection, ClipFarmer looks for surrounding transcript segments within the
+requested duration, avoiding other clips and gaps longer than three seconds.
 
 ## Change settings later
 

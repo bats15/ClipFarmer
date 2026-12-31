@@ -72,7 +72,10 @@ Transcript:
         )
         corrected_content = _request_completion(provider, correction_prompt, model)
         try:
-            return parse_suggestions(corrected_content, duration, count, min_seconds, max_seconds)
+            return parse_suggestions(
+                corrected_content, duration, count, min_seconds, max_seconds,
+                recovery_segments=segments,
+            )
         except _InvalidClipTimingError as retry_exc:
             raise ClipFarmerError(
                 f"{retry_exc} The AI returned invalid timestamps again after one retry. "
@@ -94,6 +97,8 @@ def parse_suggestions(
     count: int,
     min_seconds: int,
     max_seconds: int,
+    *,
+    recovery_segments: list[TranscriptSegment] | None = None,
 ) -> list[ClipSuggestion]:
     try:
         data = json.loads(_json_object(content))
@@ -106,6 +111,7 @@ def parse_suggestions(
 
     suggestions: list[ClipSuggestion] = []
     timing_errors: list[str] = []
+    short: list[int] = []
     for index, raw in enumerate(raw_clips):
         if not isinstance(raw, dict):
             raise ClipFarmerError(f"AI clip {index + 1} is not a JSON object.")
@@ -119,6 +125,7 @@ def parse_suggestions(
         if (
             not math.isfinite(start)
             or not math.isfinite(end)
+            or length <= 0
             or start < 0
             or end > duration
             or length > max_seconds
@@ -137,6 +144,8 @@ def parse_suggestions(
             extension = target_length - length
             if 0 < extension <= MAX_AUTOMATIC_EXTENSION_SECONDS:
                 start, end = _extend_clip(start, end, extension, duration)
+            elif recovery_segments:
+                short.append(len(suggestions))
             else:
                 timing_errors.append(
                     f"AI clip {index + 1} falls outside the requested duration "
@@ -156,7 +165,64 @@ def parse_suggestions(
         raise _InvalidClipTimingError(" ".join(timing_errors))
     if len(suggestions) != count:
         raise ClipFarmerError(f"AI returned {len(suggestions)} clips; requested {count}. Please try again.")
+    if short and recovery_segments:
+        ordered = sorted(recovery_segments, key=lambda segment: segment.start)
+        for index in short:
+            suggestions[index] = _recover_short_clip(
+                suggestions[index], suggestions, ordered, duration, min_seconds, max_seconds
+            )
     return suggestions
+
+
+def _recover_short_clip(
+    clip: ClipSuggestion,
+    clips: list[ClipSuggestion],
+    segments: list[TranscriptSegment],
+    duration: float,
+    minimum: int,
+    maximum: int,
+) -> ClipSuggestion:
+    """Find a spoken passage containing the proposed moment without stealing another clip."""
+    left = max(0.0, clip.end - maximum)
+    right = min(duration, clip.start + maximum)
+    for other in clips:
+        if other is clip:
+            continue
+        if other.end <= clip.start:
+            left = max(left, other.end)
+        elif other.start >= clip.end:
+            right = min(right, other.start)
+        else:
+            raise _InvalidClipTimingError("The short selection overlaps another clip.")
+
+    nearby = [s for s in segments if left <= s.start < s.end <= right and s.text.strip()]
+    best = None
+    for i, first in enumerate(nearby):
+        if first.start > clip.start:
+            break
+        for j in range(i, len(nearby)):
+            last = nearby[j]
+            if j > i and last.start - nearby[j - 1].end > 3:
+                break
+            length = last.end - first.start
+            if length > maximum:
+                break
+            if length < minimum or last.end < clip.end:
+                continue
+            # Prefer sentence boundaries, then the least extra footage.
+            ends_sentence = last.text.rstrip().endswith((".", "!", "?"))
+            starts_sentence = i == 0 or nearby[i - 1].text.rstrip().endswith((".", "!", "?"))
+            score = (not ends_sentence, not starts_sentence, length,
+                     abs((clip.start - first.start) - (last.end - clip.end)))
+            if best is None or score < best[0]:
+                best = (score, first, last)
+    if best is None or not any(s.start < clip.end and s.end > clip.start for s in nearby):
+        raise _InvalidClipTimingError(
+            f"No continuous transcript passage of {minimum}–{maximum}s surrounds "
+            f"the short selection at {clip.start:.2f}s without overlapping another clip."
+        )
+    _, first, last = best
+    return ClipSuggestion(first.start, last.end, clip.title, first.text.strip(), clip.reason)
 
 
 def _extend_clip(start: float, end: float, extension: float, duration: float) -> tuple[float, float]:

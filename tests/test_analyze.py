@@ -64,6 +64,30 @@ class ParseSuggestionsTests(unittest.TestCase):
 
 
 class SelectClipsTests(unittest.TestCase):
+    @patch("clipfarmer.analyze._request_completion")
+    def test_repairs_four_point_six_second_third_clip(self, request):
+        request.return_value = json.dumps({"clips": [
+            dict(start=a, end=b, title="Topic", hook="Hook", reason="Reason")
+            for a, b in [(0, 25), (30, 55), (75.4, 80)]
+        ]})
+        segments = [TranscriptSegment(i, i + 5, f"Sentence {i}.") for i in range(0, 80, 5)]
+        clips = select_clips(segments, 80, 3, 20, 60, "openai")
+        self.assertEqual([(c.start, c.end) for c in clips], [(0, 25), (30, 55), (60, 80)])
+        self.assertEqual(clips[2].hook, "Sentence 60.")
+        self.assertEqual(request.call_count, 2)
+
+    def test_recovery_respects_other_clips_and_silence(self):
+        content = json.dumps({"clips": [
+            dict(start=0, end=30, title="First", hook="Hook", reason="Reason"),
+            dict(start=32, end=36, title="Second", hook="Hook", reason="Reason")
+        ]})
+        for spans in [[(20, 30), (30, 36), (36, 45)], [(30, 36), (46, 55)]]:
+            with self.assertRaisesRegex(ClipFarmerError, "No continuous"):
+                parse_suggestions(content, 60, 2, 20, 60, recovery_segments=[
+                    TranscriptSegment(a, b, "Speech.") for a, b in spans
+                ])
+
+
     @patch("clipfarmer.analyze._openai_completion")
     def test_retries_once_when_ai_returns_invalid_timestamps(self, completion) -> None:
         invalid = json.dumps({
@@ -115,7 +139,7 @@ class SelectClipsTests(unittest.TestCase):
 
         with self.assertRaisesRegex(ClipFarmerError, "after one retry"):
             select_clips(
-                [TranscriptSegment(70, 100, "A complete thought.")],
+                [TranscriptSegment(95, 100, "Only five seconds of speech.")],
                 100,
                 1,
                 20,
