@@ -7,6 +7,7 @@ from typing import Callable
 from .analyze import select_clips
 from .errors import ClipFarmerError
 from .models import ClipSuggestion
+from .hardware import select_encoder
 from .render import render_clip, save_clip_plan
 from .transcribe import (
     save_transcript,
@@ -50,6 +51,7 @@ def farm_video(
     max_seconds: int,
     progress: Callable[[str], None] | None = None,
     transcription_model: str | None = None,
+    device: str = "cpu",
 ) -> list[Path]:
     if min_seconds < MIN_CLIP_SECONDS:
         raise ClipFarmerError(f"--min-seconds cannot be less than {MIN_CLIP_SECONDS}.")
@@ -92,7 +94,7 @@ def farm_video(
         elif transcription == "local":
             if progress is not None:
                 progress("Transcribing audio locally...")
-            segments = transcribe_local(video_path)
+            segments = transcribe_local(video_path, device)
         else:
             raise ClipFarmerError(f"Unsupported transcription method: {transcription}")
 
@@ -113,11 +115,12 @@ def farm_video(
         save_clip_plan(clips, plan_path)
 
         outputs = []
+        encoder = select_encoder(device)
         for index, clip in enumerate(clips, start=1):
             output_path = output_dir / f"clip-{index:02d}.mp4"
             if progress is not None:
                 progress(f"Making clip {index} of {len(clips)}: {clip.title}")
-            render_clip(video_path, output_path, clip, index, progress=progress)
+            render_clip(video_path, output_path, clip, index, progress=progress, encoder=encoder)
             outputs.append(output_path)
 
     return outputs

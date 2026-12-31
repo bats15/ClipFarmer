@@ -93,11 +93,13 @@ class CredentialTests(unittest.TestCase):
             patch.dict(sys.modules, {"keyring": keyring, "keyring.errors": errors}),
             patch("sys.argv", ["clipfarmer", "setup"]),
             patch("clipfarmer.cli.getpass.getpass", return_value="secret-token"),
-            patch("builtins.input", side_effect=["gpt-custom", "", ""]),
+            patch("builtins.input", side_effect=["gpt-custom", "", "", "2"]),
+            patch("clipfarmer.hardware.select_encoder"),
             redirect_stdout(output),
         ):
             main()
 
+        self.assertEqual(values[("clipfarmer", "device")], "nvidia")
         self.assertIn("Saved OpenAI credentials", output.getvalue())
         self.assertNotIn("secret-token", output.getvalue())
         self.assertEqual(values[("clipfarmer", "analysis-model:openai")], "gpt-custom")
@@ -113,7 +115,7 @@ class CredentialTests(unittest.TestCase):
             patch.dict(sys.modules, {"keyring": keyring, "keyring.errors": errors}),
             patch("sys.argv", ["clipfarmer", "setup"]),
             patch("clipfarmer.cli.getpass.getpass", return_value="secret-token"),
-            patch("builtins.input", side_effect=["", "", ""]),
+            patch("builtins.input", side_effect=["", "", "", ""]),
             redirect_stdout(output),
         ):
             main()

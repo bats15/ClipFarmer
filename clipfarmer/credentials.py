@@ -272,3 +272,28 @@ def _load_keyring() -> tuple[ModuleType, type[Exception]]:
             "Could not access the system credential store. Unlock/configure your OS keychain and retry."
         ) from exc
     return keyring, KeyringError
+
+
+DEVICES = ("cpu", "nvidia", "amd")
+
+
+def get_device() -> str:
+    try:
+        keyring, error = _load_keyring()
+    except ClipFarmerError:
+        return "cpu"  # Allow environment-only API credentials without a keychain.
+    try:
+        device = keyring.get_password(SERVICE_NAME, "device")
+    except error as exc:
+        raise ClipFarmerError("Could not read the saved device.") from exc
+    return device if device in DEVICES else "cpu"
+
+
+def set_device(device: str) -> None:
+    if device not in DEVICES:
+        raise ClipFarmerError(f"Unsupported device: {device}")
+    keyring, error = _load_keyring()
+    try:
+        keyring.set_password(SERVICE_NAME, "device", device)
+    except error as exc:
+        raise ClipFarmerError("Could not save the selected device.") from exc

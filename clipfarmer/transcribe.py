@@ -2,6 +2,7 @@ import json
 import math
 import re
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -163,7 +164,34 @@ def transcribe_gemini(
     return segments
 
 
-def transcribe_local(video_path: Path) -> list[TranscriptSegment]:
+def transcribe_local(video_path: Path, device: str = "cpu") -> list[TranscriptSegment]:
+    if device in ("amd", "nvidia"):
+        try:
+            if device == "amd":
+                return _transcribe_rocm(video_path)
+            return _faster_whisper(video_path, "cuda")
+        except (ImportError, OSError, RuntimeError, ValueError, ClipFarmerError) as exc:
+            print(f"{device.upper()} transcription unavailable ({exc}). Retrying on CPU.",
+                  file=sys.stderr)
+    return _faster_whisper(video_path, "cpu")
+
+
+def _transcribe_rocm(video_path: Path) -> list[TranscriptSegment]:
+    import torch
+    import whisper
+
+    # PyTorch exposes HIP devices through the torch.cuda API.
+    if not torch.version.hip or not torch.cuda.is_available():
+        raise RuntimeError("AMD requires ROCm-enabled PyTorch and a supported GPU")
+    model = whisper.load_model("small", device="cuda")
+    result = model.transcribe(str(video_path), verbose=None)
+    segments = _timestamped_segments(result["segments"], 0)
+    if not segments:
+        raise ClipFarmerError("Transcription returned no usable speech segments.")
+    return segments
+
+
+def _faster_whisper(video_path: Path, device: str) -> list[TranscriptSegment]:
     try:
         from faster_whisper import WhisperModel
     except ImportError as exc:
@@ -171,8 +199,9 @@ def transcribe_local(video_path: Path) -> list[TranscriptSegment]:
             "Local transcription requires faster-whisper. Install with: pip install 'clipfarmer[local-transcription]'"
         ) from exc
 
-    model = WhisperModel("small", device="cpu", compute_type="int8")
     try:
+        precision = "float16" if device == "cuda" else "int8"
+        model = WhisperModel("small", device=device, compute_type=precision)
         segments_iter, _ = model.transcribe(str(video_path), vad_filter=True)
         segments = [
             TranscriptSegment(float(segment.start), float(segment.end), segment.text.strip())

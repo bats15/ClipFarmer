@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "clipfarmer"
-version = "2.1.0"
+version = "2.2.1"
 description = "AI-assisted short-form video clip farming from the terminal"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -24,6 +24,7 @@ anthropic = ["anthropic>=0.34"]
 groq = ["groq>=0.11"]
 gemini = ["google-genai>=1.55"]
 local-transcription = ["faster-whisper>=1.0"]
+amd-transcription = ["openai-whisper", "faster-whisper>=1.0"]
 all = [
     "openai>=1.40",
     "anthropic>=0.34",

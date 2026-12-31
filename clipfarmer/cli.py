@@ -6,6 +6,7 @@ from pathlib import Path
 
 from . import __version__
 from .credentials import (
+    DEVICES, get_device, set_device,
     DEFAULT_MODELS,
     DEFAULT_TRANSCRIPTION_MODELS,
     TRANSCRIPTION_PROVIDERS,
@@ -56,7 +57,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     commands = parser.add_subparsers(dest="command", required=True)
 
+    doctor = commands.add_parser("doctor", help="Check hardware and benchmark encoding without API keys.")
+    doctor.add_argument("--audio", type=Path, help="Test local Whisper on a short speech file (may download models).")
+
     setup = commands.add_parser("setup", help="Save an AI provider API key securely for future runs.")
+    setup.add_argument("--device", choices=DEVICES, help="Preferred hardware for encoding and local speech.")
     setup.add_argument("--provider", choices=("openai", "anthropic"), default="openai")
     setup.add_argument("--model", help="Analysis model ID (prompted if omitted).")
     setup.add_argument("--transcription-provider", choices=TRANSCRIPTION_PROVIDERS)
@@ -69,7 +74,9 @@ def build_parser() -> argparse.ArgumentParser:
     config_commands.add_parser("provider", help="Choose the AI provider.")
     config_commands.add_parser("transcription", help="Choose transcription provider and model.")
 
+    config_commands.add_parser("device", help="Change preferred hardware.")
     farm = commands.add_parser("farm", help="Transcribe, find strong moments, and render clips.")
+    farm.add_argument("--device", choices=DEVICES, help="Override hardware for this run.")
     farm.add_argument("video", type=Path, help="Path to a local video file.")
     farm.add_argument("-o", "--output", type=Path, help="Output folder (default: <video>_clips).")
     farm.add_argument("--provider", choices=("openai", "anthropic"))
@@ -96,6 +103,12 @@ def main() -> None:
     args = parser.parse_args()
 
     try:
+        if args.command == "doctor":
+            from .doctor import diagnose
+
+            diagnose(args.audio)
+            return
+
         if args.command == "setup":
             provider_name = PROVIDER_LABELS[args.provider]
             api_key = getpass.getpass(f"Enter your {provider_name} API key: ")
@@ -110,6 +123,7 @@ def main() -> None:
                 transcription_provider,
                 args.transcription_model,
             )
+            _configure_device(args.device)
             print(f"Saved {provider_name} credentials, analysis model, and transcription settings.")
             return
 
@@ -117,6 +131,8 @@ def main() -> None:
             action = args.config_action or _show_config_menu()
             if action == "info":
                 _show_config()
+            elif action == "device":
+                _configure_device()
             elif action == "model":
                 _change_model()
             elif action == "provider":
@@ -174,6 +190,7 @@ def main() -> None:
                 min_seconds=args.min_seconds,
                 max_seconds=args.max_seconds,
                 progress=status.update,
+                device=args.device or get_device(),
                 transcription_model=transcription_model,
             )
             status.update("Saving clip results...")
@@ -196,7 +213,7 @@ def _configured_provider() -> str:
 
 
 def _show_config_menu() -> str:
-    actions = ("info", "model", "provider", "transcription")
+    actions = ("info", "model", "provider", "transcription", "device")
     print("ClipFarmer configuration")
     for index, action in enumerate(actions, start=1):
         print(f"{index}. {action.title()}")
@@ -204,7 +221,25 @@ def _show_config_menu() -> str:
     return actions[choice - 1]
 
 
+def _configure_device(device: str | None = None) -> None:
+    from .hardware import select_encoder
+
+    if device is None:
+        default = DEVICES.index(get_device()) + 1
+        print("Hardware for H.264 encoding and local Whisper")
+        print("1. CPU\n2. NVIDIA (NVENC / CUDA)\n3. AMD (VAAPI or AMF / ROCm)")
+        try:
+            choice = _read_choice(f"Select device [{default}]: ", 1, len(DEVICES), default)
+        except EOFError:
+            choice = default
+        device = DEVICES[choice - 1]
+    encoder = select_encoder(device)
+    set_device(device)
+    print(f"Saved device: {device.upper()}. Available encoder: {encoder.name}.")
+
+
 def _show_config() -> None:
+    print(f"Preferred device: {get_device().upper()}")
     provider = _configured_provider()
     model = get_analysis_model(provider)
     key_saved = get_api_key(provider) is not None

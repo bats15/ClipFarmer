@@ -16,6 +16,7 @@ provider, tracks faces locally to reframe the video to 9:16, and exports MP4s.
 - Enforces the requested clip count and duration. Clips must be at least
   20 seconds.
 - Tracks faces on your computer and reframes each clip to portrait 9:16.
+- Supports experimental NVIDIA and AMD acceleration for H.264 export and local Whisper.
 - Shows changing progress messages while it transcribes, analyzes, and renders.
 - Saves the transcript, clip plan, and finished videos for later use.
 
@@ -39,7 +40,24 @@ transcription provider may use a separate key. Setup stores keys in your
 operating system's credential store, so you do not have to export them every
 time.
 
-## 2. Install ClipFarmer from PyPI
+## 2. Install ClipFarmer
+
+### Try the experimental GPU build
+
+From the patched source directory, activate a virtual environment and run
+the following commands. This example uses OpenAI for analysis.
+
+```bash
+python -m pip install ".[openai]"
+clipfarmer doctor
+```
+
+No GPU or API key is required for diagnostics. For local speech recognition,
+choose the install command for your hardware in [GPU acceleration](#gpu-acceleration-experimental).
+If your installed version lacks `doctor`, check that your shell is using the
+virtual environment where you installed this build.
+
+### Install the published version from PyPI
 
 **Recommended: use pipx.** It installs ClipFarmer in an isolated environment
 and makes the `clipfarmer` command available from any folder.
@@ -58,7 +76,8 @@ different providers, choose the matching extras:
 | `groq` | Groq-hosted Whisper transcription |
 | `gemini` | Gemini Transcribe |
 | `local-transcription` | Local `faster-whisper` transcription |
-| `all` | All optional provider clients and local transcription |
+| `amd-transcription` | AMD local Whisper and faster-whisper CPU fallback (GPU build) |
+| `all` | Hosted provider clients and faster-whisper. AMD Whisper requires a separate install. |
 
 For example, OpenAI analysis with Gemini transcription:
 
@@ -113,7 +132,7 @@ python -m pip install "clipfarmer[openai]"
 Replace `openai` with the extras you want, for example
 `"clipfarmer[openai,groq]"` or `"clipfarmer[all]"`.
 
-## 3. Set up your API keys
+## 3. Choose providers and hardware
 
 Run the interactive setup once:
 
@@ -126,6 +145,7 @@ Setup configures:
 1. Your analysis API key and model (OpenAI by default; select Anthropic with
    `--provider anthropic`).
 2. Your transcription provider and, if needed, its separate API key and model.
+3. Preferred hardware (CPU by default, NVIDIA or AMD).
 
 API keys are entered without being echoed and saved to the system credential
 store. You can also configure providers explicitly. For example, use OpenAI for
@@ -147,6 +167,52 @@ are supported as alternatives and take precedence over saved keys:
 
 Provider quotas, pricing, and terms can change; check them before sending long
 videos.
+
+### GPU acceleration (experimental)
+
+Choose interactively or use `clipfarmer setup --device nvidia` or
+`clipfarmer setup --device amd`. Existing users can run `clipfarmer config device`
+without re-entering keys. Check the saved preference with `clipfarmer config info`.
+Override it once with `clipfarmer farm video.mp4 --device cpu`.
+
+| Device | Final H.264 encoding | Local transcription only |
+| --- | --- | --- |
+| CPU | libx264 | faster-whisper INT8 |
+| NVIDIA | NVENC | faster-whisper FP16 with CUDA, cuBLAS and cuDNN compatible with CTranslate2 |
+| AMD | VAAPI on Linux with an accessible AMD render node, otherwise AMF | OpenAI Whisper with ROCm-enabled PyTorch |
+
+**For video encoding**, install a driver and FFmpeg build that support the
+encoder above. AMD encoding works without ROCm. Setup and each job probe the
+selected GPU with one frame. If the probe fails, ClipFarmer warns you and uses
+CPU encoding. Face tracking, cropping and intermediate video writing stay on CPU.
+
+**For local speech recognition**, run one command from the patched source
+directory. For AMD, install ROCm-enabled PyTorch in the same environment first.
+
+```bash
+# CPU or NVIDIA
+python -m pip install ".[openai,local-transcription]"
+
+# AMD with ROCm
+python -m pip install ".[openai,amd-transcription]"
+```
+
+Select `local` during setup or pass `--transcription local` when farming.
+Local Whisper can retry on CPU independently of video encoding. Hosted
+transcription does not use your GPU.
+
+### Hardware diagnostics
+
+Run `clipfarmer doctor` without API keys or setup. It lists visible adapters
+and drivers on Linux and Windows, tests local Whisper runtime support, and
+encodes 60 synthetic portrait frames per backend. The FPS comparison includes
+startup and excludes face tracking and cropping. Missing GPUs are informational.
+A failed CPU encoding baseline returns a nonzero exit code.
+
+For actual inference, run `clipfarmer doctor --audio speech.wav` with a short
+spoken recording. This may download Whisper models. Each backend runs separately
+so CPU fallback cannot mask a GPU failure. No audio is sent to a transcription
+API. Review error messages for local paths before sharing output.
 
 ## 4. Farm a video
 
@@ -180,6 +246,9 @@ clipfarmer farm video.mp4 --provider anthropic --transcription gemini
 # Override saved models for this run only
 clipfarmer farm video.mp4 --model gpt-4o-mini --transcription-model whisper-large-v3
 
+# Override hardware for one job without changing the saved device
+clipfarmer farm video.mp4 --device nvidia
+
 # Use local transcription
 clipfarmer farm video.mp4 --transcription local
 ```
@@ -207,16 +276,18 @@ clipfarmer config
 
 The menu provides:
 
-- **Info** — show analysis and transcription providers, models, and key status.
+- **Info** — show analysis and transcription providers, models, key status and saved device.
 - **Model** — change the OpenAI or Anthropic analysis model.
 - **Provider** — change the analysis provider.
 - **Transcription** — change the transcription provider, model, or API key.
+- **Device** — choose CPU, NVIDIA or AMD without re-entering API keys.
 
 You can open a specific option directly, for example:
 
 ```bash
 clipfarmer config info
 clipfarmer config transcription
+clipfarmer config device
 ```
 
 ## Output files
@@ -239,10 +310,14 @@ the transcript to your selected analysis provider. With local transcription,
 audio is processed on your computer, but the transcript is still sent to the
 analysis provider. Check each provider's privacy terms and usage limits.
 
-Local transcription requires the `local-transcription` extra, downloads the
+Local transcription downloads the
 `small` Whisper model on first use, and can be slower on a CPU.
 
 ## Troubleshooting
+
+- **GPU selected but CPU used** — run `clipfarmer doctor`. A working encoder
+  and a working Whisper runtime are separate checks. For bug reports, include
+  the diagnostic output, OS and GPU model after removing personal details.
 
 - **`clipfarmer: command not found`** — run `pipx ensurepath` and open a new
   terminal, or activate the virtual environment where you installed it.

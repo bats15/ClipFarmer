@@ -15,6 +15,7 @@ os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "3")
 
 import mediapipe as mp
 
+from .hardware import CPU, Encoder
 from .errors import ClipFarmerError
 from .models import ClipSuggestion
 
@@ -33,6 +34,7 @@ def render_clip(
     clip: ClipSuggestion,
     index: int,
     progress: Callable[[str], None] | None = None,
+    encoder: Encoder = CPU,
 ) -> None:
     capture = cv2.VideoCapture(str(video_path))
     if not capture.isOpened():
@@ -104,14 +106,14 @@ def render_clip(
         raise ClipFarmerError(f"No video frames could be read for clip {index}.")
 
     if progress is not None:
-        progress(f"Encoding clip {index}...")
+        progress(f"Encoding clip {index} with {encoder.name}...")
     try:
         subprocess.run(
             [
-                "ffmpeg", "-y", "-i", str(temp_video), "-ss", f"{clip.start:.3f}",
+                "ffmpeg", "-y", *encoder.inputs, "-i", str(temp_video), "-ss", f"{clip.start:.3f}",
                 "-i", str(video_path), "-t", f"{clip.end - clip.start:.3f}",
-                "-map", "0:v:0", "-map", "1:a:0?", "-c:v", "libx264", "-crf", "20",
-                "-preset", "medium", "-c:a", "aac", "-shortest", "-movflags", "+faststart",
+                "-map", "0:v:0", "-map", "1:a:0?", "-c:v", encoder.name, *encoder.options,
+                "-c:a", "aac", "-shortest", "-movflags", "+faststart",
                 str(output_path),
             ],
             check=True,
@@ -122,7 +124,7 @@ def render_clip(
     except FileNotFoundError as exc:
         raise ClipFarmerError("FFmpeg is required. Install FFmpeg and ensure ffmpeg is on PATH.") from exc
     except subprocess.CalledProcessError as exc:
-        raise ClipFarmerError(f"FFmpeg failed while adding audio to clip {index}: {exc.stderr.strip()}") from exc
+        raise ClipFarmerError(f"FFmpeg failed while encoding to clip {index}: {exc.stderr.strip()}") from exc
     finally:
         temp_video.unlink(missing_ok=True)
 
